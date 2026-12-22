@@ -1,0 +1,48 @@
+# Local automation stack: n8n, and Mailpit as a mailbox to read what n8n sends.
+# Run `npm run n8n:prepare` first, then: docker compose --env-file .env.automation up -d
+x-n8n: &n8n
+  image: n8nio/n8n:2.50.17
+  environment: &n8n-env
+    N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY:?run npm run n8n:prepare first}
+    N8N_BLOCK_ENV_ACCESS_IN_NODE: "true"
+    N8N_DIAGNOSTICS_ENABLED: "false"
+    GENERIC_TIMEZONE: UTC
+    # Failed executions hold an email address, so they do not stay.
+    EXECUTIONS_DATA_PRUNE: "true"
+    EXECUTIONS_DATA_MAX_AGE: "72"
+  volumes:
+    - n8n-data:/home/node/.n8n
+    - ./n8n/.generated:/setup:ro
+  extra_hosts:
+    - host.docker.internal:host-gateway
+
+services:
+  # Imports are upserts on fixed ids, so running this again is safe.
+  n8n-setup:
+    <<: *n8n
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        n8n import:credentials --input=/setup/credentials.json
+        n8n import:workflow --separate --input=/setup/workflows
+        for id in lendloopSigned01 lendloopErrors01 lendloopNotify01 lendloopOverdue1; do
+          n8n publish:workflow --id=$$id
+        done
+
+  n8n:
+    <<: *n8n
+    restart: unless-stopped
+    depends_on:
+      n8n-setup:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:5678:5678"
+
+  mailpit:
+    image: axllent/mailpit:v1.27
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8025:8025"
+
+volumes:
+  n8n-data:
